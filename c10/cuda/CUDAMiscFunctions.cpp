@@ -13,9 +13,11 @@ std::string get_cuda_error_help(cudaError_t error) noexcept {
       help_text.append(
           "\nGPU device may be out of range, do you have enough GPUs?");
       break;
-    default:
+    default: {
+      // The CUDA runtime may return no name for an unknown error code.
+      const char* error_name = cudaGetErrorName(error);
       help_text.append("\nSearch for `")
-          .append(cudaGetErrorName(error))
+          .append(error_name ? error_name : "<null error string>")
 #if defined(USE_ROCM)
           .append(
               "' in https://rocm.docs.amd.com/projects/HIP/en/latest/index.html for more information.");
@@ -24,6 +26,7 @@ std::string get_cuda_error_help(cudaError_t error) noexcept {
               "' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.");
 #endif
       break;
+    }
   }
   return help_text;
 }

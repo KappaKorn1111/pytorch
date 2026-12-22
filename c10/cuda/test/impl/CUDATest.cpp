@@ -3,11 +3,16 @@
 #include <c10/core/Device.h>
 #include <c10/core/DeviceType.h>
 #include <c10/cuda/CUDAException.h>
+#include <c10/cuda/CUDAMiscFunctions.h>
 #if !defined(USE_ROCM) && !defined(__HIP_PLATFORM_AMD__)
 #include <c10/cuda/driver_api.h>
 #endif
 #include <c10/cuda/impl/CUDAGuardImpl.h>
 #include <c10/cuda/impl/CUDATest.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
 
 using namespace c10::cuda::impl;
 
@@ -86,3 +91,78 @@ TEST(CUDAErrorTest, IncludesDriverErrorLog) {
   EXPECT_EQ(cudaGraphDestroy(graph), cudaSuccess);
 }
 #endif
+
+// Regression tests for a SIGSEGV while formatting CUDA errors during teardown.
+// Disable device-side assertions to exercise error reporting without a GPU.
+TEST(CUDAErrorTest, CheckSuccessDoesNotThrow) {
+  EXPECT_NO_THROW(c10::cuda::c10_cuda_check_implementation(
+      static_cast<int32_t>(cudaSuccess),
+      "CUDATest.cpp",
+      "CheckSuccessDoesNotThrow",
+      0,
+      /*include_device_assertions=*/false,
+      /*error_log=*/nullptr));
+}
+
+TEST(CUDAErrorTest, CheckInvalidErrorCodeThrowsAcceleratorErrorWithTrueCode) {
+  // Use undefined codes within cudaError's representable range (0-16383).
+  // UBSan rejects values outside that range.
+  const std::vector<int32_t> invalid_codes{9999, 4242, 15000};
+  for (const int32_t code : invalid_codes) {
+    SCOPED_TRACE(testing::Message() << "cuda error code " << code);
+    ::testing::internal::CaptureStderr();
+    bool threw = false;
+    try {
+      c10::cuda::c10_cuda_check_implementation(
+          code,
+          "CUDATest.cpp",
+          "CheckInvalidErrorCodeThrowsAcceleratorErrorWithTrueCode",
+          0,
+          /*include_device_assertions=*/false,
+          /*error_log=*/nullptr);
+    } catch (const c10::AcceleratorError& error) {
+      threw = true;
+      EXPECT_EQ(error.get_error_code(), code);
+#ifndef STRIP_ERROR_MESSAGES
+      EXPECT_NE(
+          std::string(error.what_without_backtrace()).find("CUDA error"),
+          std::string::npos);
+#endif
+    }
+    const auto stderr_output = ::testing::internal::GetCapturedStderr();
+    EXPECT_TRUE(threw);
+    EXPECT_TRUE(stderr_output.empty()) << stderr_output;
+  }
+}
+
+TEST(CUDAErrorTest, CheckKnownErrorCodeThrowsWithDescriptiveMessage) {
+  ::testing::internal::CaptureStderr();
+  bool threw = false;
+  try {
+    c10::cuda::c10_cuda_check_implementation(
+        static_cast<int32_t>(cudaErrorMemoryAllocation),
+        "CUDATest.cpp",
+        "CheckKnownErrorCodeThrowsWithDescriptiveMessage",
+        0,
+        /*include_device_assertions=*/false,
+        /*error_log=*/nullptr);
+  } catch (const c10::AcceleratorError& error) {
+    threw = true;
+    EXPECT_EQ(
+        error.get_error_code(),
+        static_cast<int32_t>(cudaErrorMemoryAllocation));
+#ifndef STRIP_ERROR_MESSAGES
+    EXPECT_NE(
+        std::string(error.what_without_backtrace()).find("CUDA error: "),
+        std::string::npos);
+#endif
+  }
+  const std::string stderr_output = ::testing::internal::GetCapturedStderr();
+  EXPECT_TRUE(threw);
+  EXPECT_TRUE(stderr_output.empty()) << stderr_output;
+}
+
+TEST(CUDAErrorTest, GetErrorHelpWithUnknownStatus) {
+  const auto help = c10::cuda::get_cuda_error_help(cudaErrorUnknown);
+  EXPECT_NE(help.find("Search for `"), std::string::npos);
+}

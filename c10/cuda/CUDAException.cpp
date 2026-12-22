@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -106,9 +107,11 @@ std::string CUDAErrorLogCapture::get_error_log_suffix() noexcept {
   if (buffer.length == 0) {
     return {};
   }
+  // Bound the read in case the driver reports an invalid log length.
+  const size_t safe_length = std::min(buffer.length, buffer.data.size());
   std::string error_log{
       "\nThe CUDA driver logged these messages, which may provide useful details:\n"};
-  error_log.append(buffer.data.data(), buffer.length);
+  error_log.append(buffer.data.data(), safe_length);
   return error_log;
 #else
   return {};
@@ -140,18 +143,38 @@ void c10_cuda_check_implementation(
 
   std::string check_message;
 #ifndef STRIP_ERROR_MESSAGES
-  check_message.append("CUDA error: ");
-  const char* error_string = cudaGetErrorString(cuda_error);
-  check_message.append(error_string);
-  check_message.append(c10::cuda::get_cuda_error_help(cuda_error));
-  check_message.append(c10::cuda::get_cuda_async_error_suffix(cuda_error));
-  check_message.append(error_log_suffix);
-  check_message.push_back('\n');
-  if (include_device_assertions) {
-    check_message.append(c10_retrieve_device_side_assertion_info());
-  } else {
-    check_message.append(
-        "Device-side assertions were explicitly omitted for this error check; the error probably arose while initializing the DSA handlers.");
+  try {
+    check_message.append("CUDA error: ");
+    const char* error_string = cudaGetErrorString(cuda_error);
+    // The CUDA runtime may return no description for an unknown error code.
+    check_message.append(error_string ? error_string : "<null error string>");
+    check_message.append(c10::cuda::get_cuda_error_help(cuda_error));
+    check_message.append(c10::cuda::get_cuda_async_error_suffix(cuda_error));
+    check_message.append(error_log_suffix);
+    check_message.push_back('\n');
+    if (include_device_assertions) {
+      check_message.append(c10_retrieve_device_side_assertion_info());
+    } else {
+      check_message.append(
+          "Device-side assertions were explicitly omitted for this error check; the error probably arose while initializing the DSA handlers.");
+    }
+  } catch (...) {
+    const char* failure =
+        cuda_error == cudaSuccess ? "CUDA device-side assertion" : "CUDA error";
+    std::fprintf(
+        stderr,
+        "%s at %s:%u in %s (CUDA status %d; message formatting failed)\n",
+        failure,
+        filename ? filename : "<unknown file>",
+        line_number,
+        function_name ? function_name : "<unknown function>",
+        err);
+    check_message.assign(failure);
+    if (cuda_error != cudaSuccess) {
+      check_message.push_back(' ');
+      check_message.append(std::to_string(err));
+    }
+    check_message.append(" (error message formatting failed)");
   }
 #endif
   throw c10::AcceleratorError(
