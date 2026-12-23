@@ -132,6 +132,20 @@ def _cudnn_rejection_reasons(
         reasons.append("max_q <= 128 requires cuDNN >= 9.24")
     elif max_q == 1 and query.is_cuda and _cudnn_decode_disabled(query.device.index):
         reasons.append("decode (max_q == 1) is disabled for this cuDNN version")
+    # cuDNN >= 9.25 remaps packed batches in the backward and in max_q > 128
+    # forwards, which caps the sequence count. The short forward kernel puts the
+    # batch in grid.y instead.
+    num_seqs = cu_seq_q.size(0) - 1
+    uses_remap = needs_backward or max_q > 128
+    if uses_remap and cudnn_version >= 92500 and num_seqs > 4096:
+        reasons.append(
+            "cuDNN >= 9.25 supports at most 4096 sequences for backward or "
+            f"max_q > 128, got {num_seqs}"
+        )
+    elif not uses_remap and num_seqs > 65535:
+        reasons.append(
+            f"cuDNN supports at most 65535 sequences for max_q <= 128, got {num_seqs}"
+        )
     if query.dtype not in (torch.float16, torch.bfloat16):
         reasons.append("query dtype must be float16 or bfloat16")
     if query.shape[-1] % 8 != 0 or value.shape[-1] % 8 != 0:
